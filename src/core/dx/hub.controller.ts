@@ -853,7 +853,7 @@ export class HubController {
   @Header("content-type", "text/html; charset=utf-8")
   emailsPage(): string {
     this.assertOperationalFeature("email");
-    return renderDevPortalShell(buildDevPortalShellInput({ title: "Emails" }));
+    return renderDevPortalShell(buildDevPortalShellInput({ title: "Emails", brand: "central" }));
   }
 
   /** Bookmark alias — same SPA shell as `/hub/emails`. */
@@ -861,7 +861,7 @@ export class HubController {
   @Header("content-type", "text/html; charset=utf-8")
   emailBuilderPage(): string {
     this.assertOperationalFeature("email");
-    return renderDevPortalShell(buildDevPortalShellInput({ title: "Emails" }));
+    return renderDevPortalShell(buildDevPortalShellInput({ title: "Emails", brand: "central" }));
   }
 
   /**
@@ -1280,7 +1280,9 @@ export class HubController {
   @Header("content-type", "text/html; charset=utf-8")
   migrationsPage(): string {
     this.assertOperational();
-    return renderDevPortalShell(buildDevPortalShellInput({ title: "Migrations" }));
+    return renderDevPortalShell(
+      buildDevPortalShellInput({ title: "Migrations", brand: "central" }),
+    );
   }
 
   /** JSON snapshot of applied + pending + failed migrations + drift signal. */
@@ -1425,7 +1427,7 @@ export class HubController {
   @Header("content-type", "text/html; charset=utf-8")
   jobsPage(): string {
     this.assertOperationalFeature("jobs");
-    return renderDevPortalShell(buildDevPortalShellInput({ title: "Jobs" }));
+    return renderDevPortalShell(buildDevPortalShellInput({ title: "Jobs", brand: "central" }));
   }
 
   /**
