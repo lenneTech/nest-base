@@ -47,6 +47,11 @@ describe("Hub · /hub/migrations", () => {
       expect(res.headers["content-type"]).toMatch(/text\/html/);
       expect(res.text).toContain('<div id="root"></div>');
       expect(res.text).toContain("Migrations — nest-server");
+      // brand: "central" now inlines the brand for the SPA (regression guard:
+      // without it these four routes shipped no window.__BRAND__ — see the 16
+      // sibling routes). The title suffix alone cannot catch this upstream,
+      // where the default brand name equals the package name.
+      expect(res.text).toContain("window.__BRAND__=");
     });
 
     it("GET /hub/migrations.json returns applied + pending + drift snapshot", async () => {
