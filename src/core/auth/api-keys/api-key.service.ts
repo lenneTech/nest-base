@@ -43,6 +43,31 @@ export class ApiKeyNotFoundError extends Error {
     this.name = "ApiKeyNotFoundError";
   }
 }
+export class ApiKeyForbiddenError extends Error {
+  constructor() {
+    super("api key does not belong to the acting user");
+    this.name = "ApiKeyForbiddenError";
+  }
+}
+
+/**
+ * The caller on whose behalf an ownership-sensitive operation runs.
+ *
+ * `@Can(action, "ApiKey")` is a subject-TYPE check: CASL skips rule
+ * conditions when no subject instance is passed, so the member rule
+ * `itemFilter: { userId: { _eq: "$CURRENT_USER" } }` cannot scope these
+ * calls. Ownership is therefore enforced here, where it is independent of
+ * how a consumer wires its controller.
+ *
+ * `mayManageOthers` must be derived from the request's CASL ability
+ * (see `canManageSubject(ability, "all")`) — never from request data.
+ */
+export interface ApiKeyActor {
+  /** The authenticated caller's user id. */
+  userId: string;
+  /** True when the caller manages ApiKey rows beyond its own (system admin). */
+  mayManageOthers?: boolean;
+}
 
 export interface ApiKeyRecord {
   id: string;
@@ -94,7 +119,10 @@ export interface VerifyResult {
 export class ApiKeyService {
   constructor(private readonly storage: ApiKeyStorage) {}
 
-  async createKey(input: CreateKeyInput): Promise<CreateKeyResult> {
+  async createKey(input: CreateKeyInput, actor: ApiKeyActor): Promise<CreateKeyResult> {
+    // Ownership first: a foreign `userId` must never reach scope
+    // validation, secret generation or the storage write.
+    assertOwnership(input.userId, actor);
     try {
       validateApiKeyScopes(input.scopes);
     } catch (err) {
@@ -137,8 +165,11 @@ export class ApiKeyService {
     return { userId: record.userId, scopes: record.scopes };
   }
 
-  async rotateKey(id: string): Promise<CreateKeyResult> {
+  async rotateKey(id: string, actor: ApiKeyActor): Promise<CreateKeyResult> {
     const existing = await this.findById(id);
+    // Before any secret material is generated — a refused rotation must
+    // leave the victim's key fully intact and mint nothing.
+    assertOwnership(existing.userId, actor);
     const lookupId = uuidV7();
     const secret = randomBytes(SECRET_BYTES).toString("hex");
     const hash = await argon2Hash(secret, ARGON2_OPTIONS);
@@ -147,13 +178,17 @@ export class ApiKeyService {
     return { plaintext: `${PREFIX}${lookupId}_${secret}`, record: updated };
   }
 
-  async listByUser(userId: string): Promise<ApiKeyRecord[]> {
+  async listByUser(userId: string, actor: ApiKeyActor): Promise<ApiKeyRecord[]> {
+    assertOwnership(userId, actor);
     return this.storage.listByUser(userId);
   }
 
-  async revoke(id: string): Promise<void> {
-    const removed = await this.storage.delete(id);
-    if (!removed) throw new ApiKeyNotFoundError(id);
+  async revoke(id: string, actor: ApiKeyActor): Promise<void> {
+    // Load first: `storage.delete()` cannot tell us whose row it was.
+    const existing = await this.findById(id);
+    assertOwnership(existing.userId, actor);
+    const removed = await this.storage.delete(existing.id);
+    if (!removed) throw new ApiKeyNotFoundError(existing.id);
   }
 
   private async findById(id: string): Promise<ApiKeyRecord> {
@@ -161,4 +196,17 @@ export class ApiKeyService {
     if (match) return match;
     throw new ApiKeyNotFoundError(id);
   }
+}
+
+/**
+ * Ownership gate. Throws `ApiKeyForbiddenError` unless the row belongs to
+ * the actor or the actor manages ApiKey rows beyond its own.
+ *
+ * Callers map this to 403 on collection routes and to **404** on
+ * id-addressed routes, so a foreign key id is not an existence oracle.
+ */
+function assertOwnership(ownerUserId: string, actor: ApiKeyActor): void {
+  if (actor.mayManageOthers) return;
+  if (ownerUserId === actor.userId) return;
+  throw new ApiKeyForbiddenError();
 }

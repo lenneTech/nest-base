@@ -1,4 +1,4 @@
-import { Injectable, type NestMiddleware, Optional } from "@nestjs/common";
+import { Inject, Injectable, type NestMiddleware, Optional } from "@nestjs/common";
 import type { NextFunction, Response } from "express";
 
 import { PrismaService } from "../../prisma/prisma.service.js";
@@ -15,9 +15,30 @@ const API_KEY_PREFIX = "nst_pk_";
  */
 @Injectable()
 export class ApiKeySessionMiddleware implements NestMiddleware {
+  // The `@Inject(...)` tokens are LOAD-BEARING — do not "simplify" them
+  // away. A bare `@Optional()` resolves the dependency from
+  // `design:paramtypes`, and a `T | null` union erases that metadata to
+  // `Object` under **oxc** (vite 8 / rolldown, i.e. the vitest runtime).
+  // Nest then finds no provider for `Object`, `@Optional()` turns the
+  // miss into `null` rather than an error, and `use()` bails at its
+  // first branch — the middleware silently becomes a no-op.
+  //
+  // Measured, because the two runtimes disagree:
+  //   Bun 1.3.14 (dev + production) → ['ApiKeyService', 'PrismaService']
+  //   vitest 4 / oxc                → ['Object', 'Object']
+  // So this is a TEST-runtime divergence, not a production outage: Bun
+  // keeps the non-null constituent of the union. The tokens are still
+  // required — without them the e2e cannot exercise what production
+  // actually does, and the divergence is a trap for the next reader.
+  //
+  // Note `d?: Dep` is safe in BOTH runtimes (optional marker, not a
+  // union). Only `Dep | null` / `Dep | undefined` erase.
+  //
+  // Pinned by tests/api-key-bearer-auth.e2e-spec.ts (4 cases go red
+  // without these tokens).
   constructor(
-    @Optional() private readonly apiKeys: ApiKeyService | null,
-    @Optional() private readonly prisma: PrismaService | null,
+    @Optional() @Inject(ApiKeyService) private readonly apiKeys: ApiKeyService | null,
+    @Optional() @Inject(PrismaService) private readonly prisma: PrismaService | null,
   ) {}
 
   async use(req: AuthenticatedRequest, _res: Response, next: NextFunction): Promise<void> {
