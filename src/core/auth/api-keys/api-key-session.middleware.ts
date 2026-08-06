@@ -16,15 +16,23 @@ const API_KEY_PREFIX = "nst_pk_";
 @Injectable()
 export class ApiKeySessionMiddleware implements NestMiddleware {
   // The `@Inject(...)` tokens are LOAD-BEARING — do not "simplify" them
-  // away. A bare `@Optional()` resolves the dependency from the
-  // `design:paramtypes` metadata, and a `T | null` union erases that
-  // metadata to `Object` — verified:
-  // `Reflect.getMetadata("design:paramtypes", ApiKeySessionMiddleware)`
-  // returns `['Object', 'Object']`. Nest then finds no provider for
-  // `Object`, `@Optional()` turns that into `null` instead of an error,
-  // and `use()` bails out at its first branch. The middleware silently
-  // becomes a no-op and every `nst_pk_…` key fails to authenticate — with
-  // no boot error and no log line.
+  // away. A bare `@Optional()` resolves the dependency from
+  // `design:paramtypes`, and a `T | null` union erases that metadata to
+  // `Object` under **oxc** (vite 8 / rolldown, i.e. the vitest runtime).
+  // Nest then finds no provider for `Object`, `@Optional()` turns the
+  // miss into `null` rather than an error, and `use()` bails at its
+  // first branch — the middleware silently becomes a no-op.
+  //
+  // Measured, because the two runtimes disagree:
+  //   Bun 1.3.14 (dev + production) → ['ApiKeyService', 'PrismaService']
+  //   vitest 4 / oxc                → ['Object', 'Object']
+  // So this is a TEST-runtime divergence, not a production outage: Bun
+  // keeps the non-null constituent of the union. The tokens are still
+  // required — without them the e2e cannot exercise what production
+  // actually does, and the divergence is a trap for the next reader.
+  //
+  // Note `d?: Dep` is safe in BOTH runtimes (optional marker, not a
+  // union). Only `Dep | null` / `Dep | undefined` erase.
   //
   // Pinned by tests/api-key-bearer-auth.e2e-spec.ts (4 cases go red
   // without these tokens).
