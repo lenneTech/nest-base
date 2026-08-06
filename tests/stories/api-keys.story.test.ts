@@ -7,11 +7,18 @@ import {
   ApiKeyExpiredError,
   ApiKeyInvalidError,
   ApiKeyService,
+  type ApiKeyActor,
   type ApiKeyRecord,
   type ApiKeyStorage,
 } from "../../src/core/auth/api-keys/api-key.service.js";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
+
+// Every ownership-sensitive call names the acting user. These cases all
+// operate on the actor's OWN keys; the cross-user refusals live in
+// `api-key-ownership.story.test.ts`.
+const U1: ApiKeyActor = { userId: "u1" };
+const U2: ApiKeyActor = { userId: "u2" };
 
 /**
  * Story · Scoped API-Keys
@@ -69,7 +76,10 @@ describe("Story · Scoped API-Keys", () => {
     it("returns the plaintext exactly once and stores only the hash", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const result = await svc.createKey({ userId: "u1", name: "CI key", scopes: ["files:read"] });
+      const result = await svc.createKey(
+        { userId: "u1", name: "CI key", scopes: ["files:read"] },
+        U1,
+      );
       expect(result.plaintext).toMatch(/^nst_pk_[0-9a-f-]{36}_[0-9a-f]{64}$/);
       const stored = storage.records[0]!;
       expect(stored.hash).not.toContain(result.plaintext.split("_").slice(-1)[0]!);
@@ -79,13 +89,13 @@ describe("Story · Scoped API-Keys", () => {
     it("persists the requested scopes verbatim", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      await svc.createKey({ userId: "u1", name: "k", scopes: ["files:read", "files:write"] });
+      await svc.createKey({ userId: "u1", name: "k", scopes: ["files:read", "files:write"] }, U1);
       expect(storage.records[0]!.scopes).toEqual(["files:read", "files:write"]);
     });
 
     it("rejects creating a key with an empty scope list", async () => {
       const svc = new ApiKeyService(makeStorage());
-      await expect(svc.createKey({ userId: "u1", name: "k", scopes: [] })).rejects.toThrow(
+      await expect(svc.createKey({ userId: "u1", name: "k", scopes: [] }, U1)).rejects.toThrow(
         /scope/i,
       );
     });
@@ -95,11 +105,14 @@ describe("Story · Scoped API-Keys", () => {
     it("accepts the plaintext returned from createKey()", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const { plaintext } = await svc.createKey({
-        userId: "u1",
-        name: "k",
-        scopes: ["files:read"],
-      });
+      const { plaintext } = await svc.createKey(
+        {
+          userId: "u1",
+          name: "k",
+          scopes: ["files:read"],
+        },
+        U1,
+      );
       const verified = await svc.verifyKey(plaintext);
       expect(verified.userId).toBe("u1");
       expect(verified.scopes).toEqual(["files:read"]);
@@ -108,11 +121,14 @@ describe("Story · Scoped API-Keys", () => {
     it("rejects a tampered secret with ApiKeyInvalidError", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const { plaintext } = await svc.createKey({
-        userId: "u1",
-        name: "k",
-        scopes: ["files:read"],
-      });
+      const { plaintext } = await svc.createKey(
+        {
+          userId: "u1",
+          name: "k",
+          scopes: ["files:read"],
+        },
+        U1,
+      );
       // Flip the last hex char to something guaranteed different from the
       // original so the tamper is never a no-op regardless of the random secret.
       const lastChar = plaintext[plaintext.length - 1]!;
@@ -136,23 +152,29 @@ describe("Story · Scoped API-Keys", () => {
     it("rejects an expired key with ApiKeyExpiredError", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const { plaintext } = await svc.createKey({
-        userId: "u1",
-        name: "k",
-        scopes: ["files:read"],
-        expiresAt: new Date(Date.now() - 1_000),
-      });
+      const { plaintext } = await svc.createKey(
+        {
+          userId: "u1",
+          name: "k",
+          scopes: ["files:read"],
+          expiresAt: new Date(Date.now() - 1_000),
+        },
+        U1,
+      );
       await expect(svc.verifyKey(plaintext)).rejects.toThrow(ApiKeyExpiredError);
     });
 
     it("updates lastUsedAt on a successful verify", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const { plaintext, record } = await svc.createKey({
-        userId: "u1",
-        name: "k",
-        scopes: ["files:read"],
-      });
+      const { plaintext, record } = await svc.createKey(
+        {
+          userId: "u1",
+          name: "k",
+          scopes: ["files:read"],
+        },
+        U1,
+      );
       expect(record.lastUsedAt).toBeUndefined();
       await svc.verifyKey(plaintext);
       const stored = storage.records.find((r) => r.id === record.id)!;
@@ -164,11 +186,14 @@ describe("Story · Scoped API-Keys", () => {
       // deleted before updateLastUsed runs — updateLastUsed returns false.
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const { plaintext } = await svc.createKey({
-        userId: "u1",
-        name: "k",
-        scopes: ["files:read"],
-      });
+      const { plaintext } = await svc.createKey(
+        {
+          userId: "u1",
+          name: "k",
+          scopes: ["files:read"],
+        },
+        U1,
+      );
 
       // Inject a storage shim where updateLastUsed simulates the row disappearing.
       const original = storage.updateLastUsed.bind(storage);
@@ -186,12 +211,15 @@ describe("Story · Scoped API-Keys", () => {
     it("returns a new plaintext, replaces the hash, keeps name + scopes", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const { record } = await svc.createKey({
-        userId: "u1",
-        name: "k",
-        scopes: ["files:read", "files:write"],
-      });
-      const rotated = await svc.rotateKey(record.id);
+      const { record } = await svc.createKey(
+        {
+          userId: "u1",
+          name: "k",
+          scopes: ["files:read", "files:write"],
+        },
+        U1,
+      );
+      const rotated = await svc.rotateKey(record.id, U1);
       expect(rotated.plaintext).not.toBe("");
       expect(rotated.record.id).toBe(record.id);
       expect(rotated.record.name).toBe("k");
@@ -202,12 +230,15 @@ describe("Story · Scoped API-Keys", () => {
     it("the old plaintext is rejected after rotation", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const { plaintext, record } = await svc.createKey({
-        userId: "u1",
-        name: "k",
-        scopes: ["files:read"],
-      });
-      await svc.rotateKey(record.id);
+      const { plaintext, record } = await svc.createKey(
+        {
+          userId: "u1",
+          name: "k",
+          scopes: ["files:read"],
+        },
+        U1,
+      );
+      await svc.rotateKey(record.id, U1);
       await expect(svc.verifyKey(plaintext)).rejects.toThrow(ApiKeyInvalidError);
     });
   });
@@ -216,17 +247,20 @@ describe("Story · Scoped API-Keys", () => {
     it("returns only the requested user’s keys, never including hash material", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      await svc.createKey({ userId: "u1", name: "a", scopes: ["files:read"] });
-      await svc.createKey({ userId: "u2", name: "b", scopes: ["files:read"] });
-      const keys = await svc.listByUser("u1");
+      await svc.createKey({ userId: "u1", name: "a", scopes: ["files:read"] }, U1);
+      await svc.createKey({ userId: "u2", name: "b", scopes: ["files:read"] }, U2);
+      const keys = await svc.listByUser("u1", U1);
       expect(keys.map((k) => k.userId)).toEqual(["u1"]);
     });
 
     it("revoke() deletes the key by id", async () => {
       const storage = makeStorage();
       const svc = new ApiKeyService(storage);
-      const { record } = await svc.createKey({ userId: "u1", name: "k", scopes: ["files:read"] });
-      await svc.revoke(record.id);
+      const { record } = await svc.createKey(
+        { userId: "u1", name: "k", scopes: ["files:read"] },
+        U1,
+      );
+      await svc.revoke(record.id, U1);
       expect(storage.records).toHaveLength(0);
     });
   });
