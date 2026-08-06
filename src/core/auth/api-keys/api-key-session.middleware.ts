@@ -1,4 +1,4 @@
-import { Injectable, type NestMiddleware, Optional } from "@nestjs/common";
+import { Inject, Injectable, type NestMiddleware, Optional } from "@nestjs/common";
 import type { NextFunction, Response } from "express";
 
 import { PrismaService } from "../../prisma/prisma.service.js";
@@ -15,9 +15,22 @@ const API_KEY_PREFIX = "nst_pk_";
  */
 @Injectable()
 export class ApiKeySessionMiddleware implements NestMiddleware {
+  // The `@Inject(...)` tokens are LOAD-BEARING — do not "simplify" them
+  // away. A bare `@Optional()` resolves the dependency from the
+  // `design:paramtypes` metadata, and a `T | null` union erases that
+  // metadata to `Object` — verified:
+  // `Reflect.getMetadata("design:paramtypes", ApiKeySessionMiddleware)`
+  // returns `['Object', 'Object']`. Nest then finds no provider for
+  // `Object`, `@Optional()` turns that into `null` instead of an error,
+  // and `use()` bails out at its first branch. The middleware silently
+  // becomes a no-op and every `nst_pk_…` key fails to authenticate — with
+  // no boot error and no log line.
+  //
+  // Pinned by tests/api-key-bearer-auth.e2e-spec.ts (4 cases go red
+  // without these tokens).
   constructor(
-    @Optional() private readonly apiKeys: ApiKeyService | null,
-    @Optional() private readonly prisma: PrismaService | null,
+    @Optional() @Inject(ApiKeyService) private readonly apiKeys: ApiKeyService | null,
+    @Optional() @Inject(PrismaService) private readonly prisma: PrismaService | null,
   ) {}
 
   async use(req: AuthenticatedRequest, _res: Response, next: NextFunction): Promise<void> {

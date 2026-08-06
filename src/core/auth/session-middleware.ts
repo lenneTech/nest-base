@@ -98,6 +98,17 @@ export class BetterAuthSessionMiddleware implements NestMiddleware {
       // `activeOrganizationId` are available to TenantInterceptor on `/api/*`.
     }
 
+    // An earlier authenticator already established this request's identity
+    // (ApiKeySessionMiddleware, which runs first so bearer-key callers are
+    // resolved before the cookie path). Don't re-resolve, and above all
+    // don't 401 a request that IS authenticated — just not by cookie.
+    // Without this, ordering the key middleware first would be pointless:
+    // the 401 below fires on every cookie-less request to a protected path.
+    if (req.user) {
+      next();
+      return;
+    }
+
     const path = (req.originalUrl ?? req.url ?? "/") as string;
     const protectedPath = isPathProtected(stripQuery(path));
 

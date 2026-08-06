@@ -3,27 +3,34 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Module,
   NotFoundException,
   Param,
   Post,
+  Req,
 } from "@nestjs/common";
 
 import { ConfigService } from "../../config/config.service.js";
 import { EmailModule } from "../../email/email.module.js";
 import { EmailService } from "../../email/email.service.js";
 import { loadFeatures } from "../../features/features.js";
-import { Can } from "../../permissions/can.guard.js";
+import { canManageSubject } from "../../permissions/ability-subject-access.js";
+import type { Ability } from "../../permissions/casl-ability.js";
+import { AbilityParam, Can } from "../../permissions/can.guard.js";
 import { PrismaService } from "../../prisma/prisma.service.js";
+import type { AuthenticatedRequest } from "../session-middleware.js";
 import { buildDefaultApiKeyExpiryRunnerInput } from "./api-key-expiry.factory.js";
 import { ApiKeyExpiryRunner } from "./api-key-expiry.runner.js";
 import { PrismaApiKeyStorage } from "./api-key-storage.prisma.js";
 import {
+  type ApiKeyActor,
   type ApiKeyRecord,
   type ApiKeyStorage,
   type CreateKeyInput,
   type CreateKeyResult,
+  ApiKeyForbiddenError,
   ApiKeyNotFoundError,
   ApiKeyService,
 } from "./api-key.service.js";
@@ -73,28 +80,62 @@ class InMemoryApiKeyStorage implements ApiKeyStorage {
 class ApiKeyController {
   constructor(private readonly service: ApiKeyService) {}
 
-  // Issue #47 — every route is `@Can(action, "ApiKey")`-gated. The
-  // synthesized Member-role rule (member-role-rules.ts) scopes the
-  // ability to `userId = $CURRENT_USER`, so the CASL ability layer
-  // already prevents a member from listing / rotating / deleting
-  // someone else's key. The path param is still validated against
-  // the row's stored userId in the service layer for defense-in-depth.
+  // SECURITY — `@Can()` does NOT scope these routes to the caller's own
+  // keys, so every handler resolves an explicit actor and the service
+  // enforces ownership. Do not drop the `actorFrom(...)` argument.
+  //
+  // Why the decorator is not enough: `@Can(action, "ApiKey")` is a
+  // subject-TYPE check — CanGuard calls `ability.can(action, "ApiKey")`
+  // with no subject instance, and CASL skips rule conditions for
+  // type-level checks. The synthesized member rule
+  // `itemFilter: { userId: { _eq: "$CURRENT_USER" } }`
+  // (member-role-rules.ts:118-125) therefore never scopes anything.
+  // Nothing downstream compensates either: PermissionInterceptor only
+  // attaches the ability, OutputPipeline explicitly does no record-level
+  // filtering (output-pipeline.ts:44-52), and neither `plaintext` nor
+  // `hash` is in SECRET_FIELD_NAMES.
+  //
+  // Without the service-side check any member could read, rotate (→ a
+  // working plaintext key bound to the victim) and revoke another user's
+  // keys, and mint keys under a foreign `userId`.
+  //
+  // Tests: tests/stories/api-key-ownership.story.test.ts
 
   @Can("read", "ApiKey")
   @Get(":userId")
-  async list(@Param("userId") userId: string): Promise<ApiKeyRecord[]> {
-    return this.service.listByUser(userId);
+  async list(
+    @Param("userId") userId: string,
+    @Req() req: AuthenticatedRequest,
+    @AbilityParam() ability: Ability | undefined,
+  ): Promise<ApiKeyRecord[]> {
+    try {
+      return await this.service.listByUser(userId, actorFrom(req, ability));
+    } catch (err) {
+      // Collection route addressed by userId — 403 is honest here, the
+      // caller already knows the id it asked for.
+      if (err instanceof ApiKeyForbiddenError) {
+        throw new ForbiddenException("forbidden");
+      }
+      throw err;
+    }
   }
 
   @Can("create", "ApiKey")
   @Post()
-  async create(@Body() body: CreateKeyInput): Promise<CreateKeyResult> {
+  async create(
+    @Body() body: CreateKeyInput,
+    @Req() req: AuthenticatedRequest,
+    @AbilityParam() ability: Ability | undefined,
+  ): Promise<CreateKeyResult> {
     if (!body?.userId || !body?.name || !Array.isArray(body?.scopes)) {
       throw new BadRequestException("userId, name, scopes[] are required");
     }
     try {
-      return await this.service.createKey(body);
+      return await this.service.createKey(body, actorFrom(req, ability));
     } catch (err) {
+      if (err instanceof ApiKeyForbiddenError) {
+        throw new ForbiddenException("forbidden");
+      }
       if (err instanceof ApiKeyScopeError) {
         throw new BadRequestException(err.message);
       }
@@ -104,30 +145,65 @@ class ApiKeyController {
 
   @Can("update", "ApiKey")
   @Post(":id/rotate")
-  async rotate(@Param("id") id: string): Promise<CreateKeyResult> {
+  async rotate(
+    @Param("id") id: string,
+    @Req() req: AuthenticatedRequest,
+    @AbilityParam() ability: Ability | undefined,
+  ): Promise<CreateKeyResult> {
     try {
-      return await this.service.rotateKey(id);
+      return await this.service.rotateKey(id, actorFrom(req, ability));
     } catch (err) {
-      if (err instanceof ApiKeyNotFoundError) {
-        throw new NotFoundException(err.message);
-      }
-      throw err;
+      throw mapKeyAccessError(err, id);
     }
   }
 
   @Can("delete", "ApiKey")
   @Delete(":id")
-  async remove(@Param("id") id: string): Promise<{ removed: boolean }> {
+  async remove(
+    @Param("id") id: string,
+    @Req() req: AuthenticatedRequest,
+    @AbilityParam() ability: Ability | undefined,
+  ): Promise<{ removed: boolean }> {
     try {
-      await this.service.revoke(id);
+      await this.service.revoke(id, actorFrom(req, ability));
       return { removed: true };
     } catch (err) {
-      if (err instanceof ApiKeyNotFoundError) {
-        throw new NotFoundException(err.message);
-      }
-      throw err;
+      throw mapKeyAccessError(err, id);
     }
   }
+}
+
+/**
+ * Resolve the acting user for an ownership-sensitive call.
+ *
+ * `mayManageOthers` comes from the request's CASL ability via the
+ * established system-admin idiom (`canManageSubject(ability, "all")`, the
+ * same bypass `abilityAllows()` honours) — never from request data.
+ */
+function actorFrom(req: AuthenticatedRequest, ability: Ability | undefined): ApiKeyActor {
+  const userId = req.user?.id;
+  // CanGuard already denies anonymous callers; this keeps the service
+  // fail-closed if a consumer mounts the controller without the guard.
+  if (!userId) throw new ForbiddenException("forbidden");
+  return {
+    userId,
+    mayManageOthers: ability ? canManageSubject(ability, "all") : false,
+  };
+}
+
+/**
+ * Id-addressed routes answer **404** for a foreign key, identically to an
+ * unknown id — otherwise the status code turns a key id into an existence
+ * oracle for any authenticated member.
+ */
+function mapKeyAccessError(err: unknown, id: string): unknown {
+  if (err instanceof ApiKeyForbiddenError) {
+    return new NotFoundException(new ApiKeyNotFoundError(id).message);
+  }
+  if (err instanceof ApiKeyNotFoundError) {
+    return new NotFoundException(err.message);
+  }
+  return err;
 }
 
 /**
@@ -139,8 +215,13 @@ class ApiKeyController {
  *     `PrismaApiKeyStorage`. Restart-safe; multi-replica safe.
  *   - `features.apiKeys.enabled=false`: the in-memory adapter still
  *     boots so projects that turned the feature off don't fail at
- *     module instantiation. The controller / service is unreachable
- *     in that case (no routes mounted by the conditional-import).
+ *     module instantiation.
+ *
+ * The flag selects STORAGE ONLY. `ApiKeyModule` is imported
+ * unconditionally (`app.module.ts`), so the routes are mounted either
+ * way — turning the feature off makes keys non-durable, not
+ * unreachable. (A previous version of this comment claimed the
+ * controller was unmounted in that case; it never was.)
  */
 @Module({
   imports: [EmailModule],

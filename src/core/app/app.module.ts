@@ -278,9 +278,19 @@ export class AppModule implements NestModule {
     // Order matters and is observable to every downstream guard:
     //   1. RequestContext  — request id / trace id / tenant context
     //                        populate the AsyncLocalStorage.
-    //   2. Session         — Better-Auth resolves `req.user` from the
-    //                        session cookie / Authorization header.
-    //   3. Ability         — `req.ability` is built from the user's
+    //   2. ApiKeySession   — resolves `req.user` from an
+    //                        `Authorization: Bearer nst_pk_…` header.
+    //                        MUST run before the cookie session: a
+    //                        bearer-key request carries no cookie, and
+    //                        `BetterAuthSessionMiddleware` throws 401 on
+    //                        every cookie-less request to a protected
+    //                        path — with the old order it never reached
+    //                        this middleware, so API keys authenticated
+    //                        nowhere. No-ops when the header is absent.
+    //   3. Session         — Better-Auth resolves `req.user` from the
+    //                        session cookie. Short-circuits when an
+    //                        earlier authenticator already set `req.user`.
+    //   4. Ability         — `req.ability` is built from the user's
     //                        rules. NestJS runs middleware BEFORE
     //                        guards, so `CanGuard` always sees a
     //                        populated ability. The `TestAbilityMiddleware`
@@ -291,8 +301,8 @@ export class AppModule implements NestModule {
     //                        short-circuits when the ability is already
     //                        set.
     consumer.apply(RequestContextMiddleware).forRoutes("*");
-    consumer.apply(BetterAuthSessionMiddleware).forRoutes("*");
     consumer.apply(ApiKeySessionMiddleware).forRoutes("*");
+    consumer.apply(BetterAuthSessionMiddleware).forRoutes("*");
     consumer.apply(AbilityMiddleware).forRoutes("*");
     consumer.apply(HubPortalMiddleware).forRoutes("*");
   }
