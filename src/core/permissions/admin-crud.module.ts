@@ -32,6 +32,7 @@ import {
   type PermissionRule,
 } from "./permission-report.js";
 import { PermissionService } from "./permission.service.js";
+import { PermissionsModule } from "./permissions.module.js";
 import type { AbilityRuleView } from "./casl-ability.js";
 
 /**
@@ -46,6 +47,13 @@ import type { AbilityRuleView } from "./casl-ability.js";
  * Mutation invalidates the per-(userId, tenantId) ability cache via
  * `PermissionService.invalidateAll()` so a freshly-edited rule is
  * visible on the next request without waiting for the 60s TTL.
+ *
+ * `PermissionsModule` MUST stay in this module's `imports`. Unlike
+ * `PrismaModule` it is not `@Global()`, so without the import the
+ * `@Optional() @Inject(PermissionService)` parameters resolve to
+ * `undefined` — Nest does not throw, the `?.invalidateAll()` call sites
+ * silently no-op, and a revoked role keeps working for the full cache
+ * TTL. Pinned by `tests/admin-crud-permission-wiring.e2e-spec.ts`.
  */
 
 interface RoleCreateBody {
@@ -620,7 +628,7 @@ class PermissionAdminController {
 }
 
 @Module({
-  imports: [ConfigModule.forRoot()],
+  imports: [ConfigModule.forRoot(), PermissionsModule],
   controllers: [RoleAdminController, PolicyAdminController, PermissionAdminController],
   providers: [RoleAdminService, PolicyAdminService, PermissionAdminService],
 })
