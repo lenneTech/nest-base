@@ -45,6 +45,7 @@ import { BetterAuthModule } from "../auth/better-auth.module.js";
 import { BETTER_AUTH_INSTANCE, type BetterAuthInstance } from "../auth/better-auth.token.js";
 import { canSubscribeToChannel, parseChannelName } from "./channel-permission.js";
 import { PermissionService } from "../permissions/permission.service.js";
+import { PermissionsModule } from "../permissions/permissions.module.js";
 
 /**
  * Inspector event names emitted by the gateway through the
@@ -121,7 +122,13 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     @Optional()
     @Inject(BETTER_AUTH_INSTANCE)
     private readonly auth: BetterAuthInstance | null = null,
+    // `@Inject(PermissionService)` is required, not decoration: a
+    // `T | null` union erases `design:paramtypes` to `Object` under oxc
+    // (the vitest runtime), so a bare `@Optional()` resolves to `null`
+    // there even when the provider is in scope. Same reason the
+    // `BETTER_AUTH_INSTANCE` parameter above names its token.
     @Optional()
+    @Inject(PermissionService)
     private readonly permissionService: PermissionService | null = null,
   ) {}
 
@@ -544,6 +551,14 @@ async function resolveSocketIoRedisPair(): Promise<{
     // decorator on the constructor parameter ensures the gateway still boots
     // when BETTER_AUTH_SECRET is not set (dev/test without auth).
     BetterAuthModule,
+    // Same reason, for the gateway's `permissionService`: unlike
+    // PrismaModule, PermissionsModule is not @Global(), so without this
+    // import the @Optional() parameter resolves to null — and then
+    // `client.data.ability` is always null and EVERY permission-checked
+    // subscribe is denied. Fail-closed, so it surfaces as "realtime
+    // permissions never work" rather than as an error.
+    // Pinned by tests/realtime-permission-wiring.e2e-spec.ts.
+    PermissionsModule,
   ],
   providers: [
     RealtimeGateway,
