@@ -71,6 +71,14 @@ describe("Story · PermissionService cache invalidation", () => {
   });
 
   describe("admin-crud invalidation hook", () => {
+    // These are SOURCE-TEXT assertions: they prove the call sites exist,
+    // NOT that the injected `permissions` is actually resolvable. They
+    // passed for a long time while `AdminCrudModule` was missing its
+    // `PermissionsModule` import, so every one of those call sites was
+    // dead and the cache was never flushed.
+    // The wiring itself is pinned by
+    // `tests/admin-crud-permission-wiring.e2e-spec.ts`, which boots the
+    // module through DI. Keep both — they fail for different reasons.
     it("source: AdminCrudModule's CrudController calls permissions.invalidateAll() in create + delete", async () => {
       const { readFileSync } = await import("node:fs");
       const { resolve } = await import("node:path");

@@ -33,8 +33,9 @@ describe("AdminCrudModule · PermissionService wiring", () => {
 
   // The controllers are module-private, so pull them off the @Module()
   // metadata rather than exporting them just for the test.
-  const controllers = (Reflect.getMetadata("controllers", AdminCrudModule) ??
-    []) as (abstract new (...args: never[]) => object)[];
+  const controllers = (Reflect.getMetadata("controllers", AdminCrudModule) ?? []) as (abstract new (
+    ...args: never[]
+  ) => object)[];
 
   beforeAll(async () => {
     // `PrismaModule` is `@Global()`, so in the real app `AppModule`
@@ -66,16 +67,17 @@ describe("AdminCrudModule · PermissionService wiring", () => {
     expect(moduleRef.get(PermissionService, { strict: false })).toBeInstanceOf(PermissionService);
   });
 
-  it.each(
-    controllers.map((c) => [c.name, c] as const),
-  )("%s receives a real PermissionService, not undefined", (_name, controller) => {
-    const instance = moduleRef.get(controller, { strict: false }) as {
-      permissions?: unknown;
-    };
-    // The defect this pins: `undefined` here makes all nine
-    // `this.permissions?.invalidateAll()` call sites dead code, so a
-    // revoked role keeps working until the cache TTL expires.
-    expect(instance.permissions).toBeDefined();
-    expect(instance.permissions).toBeInstanceOf(PermissionService);
-  });
+  it.each(controllers.map((c) => [c.name, c] as const))(
+    "%s receives a real PermissionService, not undefined",
+    (_name, controller) => {
+      const instance = moduleRef.get(controller, { strict: false }) as {
+        permissions?: unknown;
+      };
+      // The defect this pins: `undefined` here makes all nine
+      // `this.permissions?.invalidateAll()` call sites dead code, so a
+      // revoked role keeps working until the cache TTL expires.
+      expect(instance.permissions).toBeDefined();
+      expect(instance.permissions).toBeInstanceOf(PermissionService);
+    },
+  );
 });
