@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { auditRlsRuntime } from "../../src/core/permissions/rls-runtime-planner.js";
+import {
+  auditRlsRuntime,
+  describeRlsEnforcement,
+} from "../../src/core/permissions/rls-runtime-planner.js";
 
 /**
  * Story · RLS-runtime audit planner.
@@ -105,5 +108,41 @@ describe("Story · RLS-runtime planner — auditRlsRuntime", () => {
     const phantom = findings.find((f) => f.table === "phantoms");
     expect(note?.reason).toBe("rls-disabled");
     expect(phantom?.reason).toBe("table-missing");
+  });
+});
+
+describe("describeRlsEnforcement", () => {
+  const base = { name: "app", isSuperuser: false, bypassesRls: false, forcedTables: 3 };
+
+  it("reports INACTIVE for a superuser connection", () => {
+    const v = describeRlsEnforcement({ ...base, name: "bynd", isSuperuser: true });
+    expect(v.effective).toBe(false);
+    expect(v.summary).toMatch(/SUPERUSER/);
+    expect(v.summary).toMatch(/NOT enforcement/);
+  });
+
+  it("reports INACTIVE for a BYPASSRLS role", () => {
+    const v = describeRlsEnforcement({ ...base, name: "bynd_app", bypassesRls: true });
+    expect(v.effective).toBe(false);
+    expect(v.summary).toMatch(/BYPASSRLS/);
+  });
+
+  it("reports INACTIVE when no table forces RLS", () => {
+    const v = describeRlsEnforcement({ ...base, forcedTables: 0 });
+    expect(v.effective).toBe(false);
+    expect(v.summary).toMatch(/FORCE ROW LEVEL SECURITY/);
+  });
+
+  it("reports ACTIVE only for a constrained role on forced tables", () => {
+    const v = describeRlsEnforcement(base);
+    expect(v.effective).toBe(true);
+    expect(v.summary).toMatch(/subject to RLS on 3 forced table/);
+  });
+
+  it("never claims enforcement merely because policies exist", () => {
+    // The whole point: a green relrowsecurity scan is schema state, and
+    // this verdict is what stops it from being read as enforcement.
+    const superuser = describeRlsEnforcement({ ...base, isSuperuser: true, forcedTables: 50 });
+    expect(superuser.effective).toBe(false);
   });
 });

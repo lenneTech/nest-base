@@ -1,0 +1,35 @@
+-- Disarm RLS on `users` — enabled since the init migration, never backed
+-- by a policy.
+--
+-- `20260508000000_init` enables RLS on TWELVE tables (line 713 for this
+-- one) and then creates ELEVEN policies. `users` is the one left over.
+-- That is not an oversight in the policy list: `users` has no `tenant_id`
+-- column to filter on, so the
+-- `tenant_id::text = current_setting('app.tenant_id', true)` shape the
+-- other eleven use is not expressible for it. The ENABLE line is a
+-- leftover from when User still carried a `tenantId` column — that column
+-- and its policy went away when Better-Auth's Organization / Member
+-- tables became the source of truth for tenancy, and only the ENABLE
+-- survived the consolidation into the init migration.
+--
+-- Why it matters: RLS defaults to DENY. Enabled + zero policies means
+-- every role that does not bypass RLS sees ZERO rows. Measured on a real
+-- database: a role with an explicit GRANT SELECT saw 0 of 37 users while
+-- the superuser saw all 37.
+--
+-- It is invisible today only because the application connects as a role
+-- that is superuser, BYPASSRLS *and* the table owner. It becomes an
+-- outage the moment anyone hardens that role — which is the correct
+-- security fix — or sets FORCE ROW LEVEL SECURITY. And it would take down
+-- the auth table, i.e. everything.
+--
+-- DISABLE rather than a permissive `USING (true)` policy: `users` is a
+-- global auth table, tenancy lives in `member` / `organization`. There is
+-- no column a meaningful policy could test, and an alibi policy would
+-- only disguise the same state for the next audit to re-discover.
+--
+-- Regression cover: `bun run check:rls` gains a policy-coverage audit
+-- (`auditRlsPolicyCoverage`) in the same change, failing on any table
+-- with RLS enabled and no policy. Before this migration it reported
+-- exactly this one table.
+ALTER TABLE "users" DISABLE ROW LEVEL SECURITY;
