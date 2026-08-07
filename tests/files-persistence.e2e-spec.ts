@@ -278,4 +278,42 @@ describe("Files · persistence (Prisma metadata + Local adapter)", () => {
     expect(persisted).not.toBeNull();
     expect(persisted!.filename).toBe("persist.png");
   });
+
+  /**
+   * Attribution must come from the SESSION, never from the request body.
+   *
+   * `POST /files/upload` stored `body.uploaderId` verbatim — checked only for
+   * non-emptiness — so any caller holding `@Can("create", "File")` could file
+   * an upload under someone else's name. A foreign-key constraint on the
+   * column stops a fabricated uuid but not this: the forged id is a real user.
+   */
+  it("attributes an upload to the session user, ignoring a client-supplied uploaderId", async () => {
+    const victimId = uuidV7();
+    await prisma.user.create({
+      data: { id: victimId, email: `victim-${victimId}@test.com`, name: "Attribution Victim" },
+    });
+    try {
+      const bytes = await makePng();
+      const res = await request(app.getHttpServer())
+        .post("/api/files/upload")
+        .set("cookie", sessionCookie)
+        .set("x-test-ability", "full")
+        .send({
+          folderId: null,
+          filename: "forged.png",
+          mimeType: "image/png",
+          // The forgery: a real user id that is NOT the session user.
+          uploaderId: victimId,
+          contentsBase64: Buffer.from(bytes).toString("base64"),
+        });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+
+      const persisted = await prisma.file.findUnique({ where: { id: res.body.id } });
+      expect(persisted!.uploaderId).toBe(userId);
+      expect(persisted!.uploaderId).not.toBe(victimId);
+    } finally {
+      await prisma.file.deleteMany({ where: { uploaderId: victimId } });
+      await prisma.user.deleteMany({ where: { id: victimId } });
+    }
+  });
 });

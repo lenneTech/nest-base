@@ -22,6 +22,7 @@ import type { Response } from "express";
 import { loadFeatures, type Features } from "../features/features.js";
 import { requireTenantContext } from "../multi-tenancy/require-tenant-context.js";
 import { Can } from "../permissions/can.guard.js";
+import { getRequestContext } from "../request-context/request-context.js";
 import { Public } from "../permissions/public.decorator.js";
 import { uuidV7 } from "../uuid/uuid-v7.js";
 import {
@@ -209,7 +210,20 @@ class FileController {
   @Post("upload")
   async upload(@Body() body: CreateFileBody): Promise<FileRecord> {
     const tenantId = requireTenantContext();
-    if (!body.uploaderId) throw new BadRequestException("uploaderId required");
+    // Attribution comes from the SESSION, never from the body. The previous
+    // `body.uploaderId` was checked for non-emptiness only, so any caller
+    // holding `@Can("create", "File")` could file an upload under another
+    // user's name. `RequestContext.userId` is set by
+    // BetterAuthSessionMiddleware and is already the audit layer's source of
+    // truth for `actorUserId` — same value, same trust level.
+    //
+    // `body.uploaderId` stays accepted and IGNORED rather than rejected: the
+    // field is part of the published request shape, and a consumer layer
+    // above this route already documents exactly this behaviour
+    // ("accepted for shape-compatibility but IGNORED").
+    // Rejecting it would break existing clients for no security gain.
+    const uploaderId = getRequestContext()?.userId;
+    if (!uploaderId) throw new BadRequestException("authenticated session required");
     if (!body.filename) throw new BadRequestException("filename required");
     if (!body.contentsBase64) throw new BadRequestException("contentsBase64 required");
     const bytes = Uint8Array.from(Buffer.from(body.contentsBase64, "base64"));
@@ -218,7 +232,7 @@ class FileController {
       folderId: body.folderId ?? null,
       filename: body.filename,
       mimeType: body.mimeType ?? "application/octet-stream",
-      uploaderId: body.uploaderId,
+      uploaderId,
       bytes,
     });
   }
@@ -899,9 +913,6 @@ function bridgePrismaDelegate<T>(value: unknown): T {
 }
 
 /**
- * Upstream candidate (src/core/files/files.module.ts:detectDriver) — see
- * docs/upstream-drafts/README.md.
- *
  * Was a private constructor-name matcher that recorded `"memory"` for
  * every adapter it did not name explicitly — including
  * `RustFsStorageAdapter`, which extends `S3StorageAdapter` and so
