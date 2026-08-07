@@ -358,6 +358,9 @@ export interface AuditLogWriteInput {
   readonly metadata: Record<string, unknown> | null;
 }
 
+/** `metadata.kind` stamped on every row the audit extension emits itself. */
+export const AUTO_AUDIT_KIND = "model_change";
+
 export function buildAuditExtension(input: AuditExtensionInput) {
   const auditable = new Set(input.auditableModels ?? []);
   return Prisma.defineExtension({
@@ -469,6 +472,11 @@ async function emitAuditRow(
     return;
   }
   const requestId = input.resolveRequestId?.() ?? null;
+  // Upstream candidate (src/core/repository/prisma-extensions.ts:~472) —
+  // `kind` is the discriminator audit READERS key off: it is the one field
+  // that survives a PII-safe projection (the diff and the rest of the bag
+  // do not), so a row without it is unlabelled wherever the trail is
+  // rendered. Auto-emitted rows are model CUD, hence a single constant.
   await input.writeAuditLog({
     tenantId,
     actorUserId: input.resolveUserId(),
@@ -476,7 +484,7 @@ async function emitAuditRow(
     targetId,
     action,
     diff,
-    metadata: requestId !== null ? { requestId } : null,
+    metadata: { kind: AUTO_AUDIT_KIND, ...(requestId !== null ? { requestId } : {}) },
   });
 }
 

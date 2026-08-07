@@ -29,6 +29,11 @@ import type {
  * silently no-ops. The audit subsystem is default-on; projects that
  * intentionally disable it (storage budget, regulatory archive
  * elsewhere) keep the controller path functional but skip the row.
+ *
+ * Upstream candidate (src/core/auth/impersonation.audit-sink.ts:~54) —
+ * the INSERT omits `id` so the schema default `uuid_generate_v7()`
+ * applies. It used to pass `gen_random_uuid()`, seeding the audit table
+ * with random v4 ids that broke every id-keyed chronological read.
  */
 @Injectable()
 export class DefaultImpersonationAuditSink implements ImpersonationAuditSink {
@@ -52,10 +57,9 @@ export class DefaultImpersonationAuditSink implements ImpersonationAuditSink {
     // marker the Audit Browser renders as a kind-only entry.
     await this.prisma.$executeRaw`
       INSERT INTO audit_log
-        (id, tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
+        (tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
       VALUES
-        (gen_random_uuid(),
-         ${event.tenantId}::uuid,
+        (${event.tenantId}::uuid,
          ${event.actorUserId}::uuid,
          ${event.resource},
          ${event.resourceId},

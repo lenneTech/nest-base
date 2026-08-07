@@ -125,22 +125,34 @@ import { isBetterAuthRateLimitEnabled } from "./rate-limit-flag.js";
           // maps directly to the canonical audit_log columns. Feature gating
           // respects FEATURE_AUDIT_ENABLED — same semantics as other sinks.
           userCreatedAudit: {
+            // The `id` column is deliberately OMITTED from both INSERTs so the
+            // schema default `uuid_generate_v7()` applies. Passing an explicit
+            // `gen_random_uuid()` put RANDOM v4 ids into a table whose id is
+            // documented as a time-ordered keyset — roughly half of those rows
+            // sort above every v7 row and the rest scatter between them, so a
+            // chronological read of the audit log comes back shuffled.
             async onUserCreated(user: { id: string; tenantId?: string | null }): Promise<void> {
               const { loadFeatures } = await import("../features/features.js");
               const feats = loadFeatures(process.env as Record<string, string | undefined>);
               if (!feats.audit.enabled) return;
 
               const occurredAtIso = new Date().toISOString();
-              const metadataJson = JSON.stringify({ source: "better-auth" });
+              // `kind` is the discriminator every audit READER keys off — it is
+              // also the only field that survives a PII-safe projection, since
+              // the diff and the rest of the metadata bag are dropped there.
+              // Without it a user-creation renders as an unlabelled row.
+              const metadataJson = JSON.stringify({
+                kind: "USER_CREATED",
+                source: "better-auth",
+              });
               // tenantId is nullable on User — pass NULL when not set.
               // actorUserId = the new user's own id (self-signup semantics).
               if (user.tenantId) {
                 await prisma.$executeRaw`
                   INSERT INTO audit_log
-                    (id, tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
+                    (tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
                   VALUES
-                    (gen_random_uuid(),
-                     ${user.tenantId}::uuid,
+                    (${user.tenantId}::uuid,
                      ${user.id}::uuid,
                      ${"User"},
                      ${user.id},
@@ -152,10 +164,9 @@ import { isBetterAuthRateLimitEnabled } from "./rate-limit-flag.js";
               } else {
                 await prisma.$executeRaw`
                   INSERT INTO audit_log
-                    (id, tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
+                    (tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
                   VALUES
-                    (gen_random_uuid(),
-                     NULL,
+                    (NULL,
                      ${user.id}::uuid,
                      ${"User"},
                      ${user.id},
