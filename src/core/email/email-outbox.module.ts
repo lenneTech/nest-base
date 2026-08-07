@@ -36,6 +36,10 @@ import {
 import { loadFeatures } from "../features/features.js";
 import { loadBrandSync } from "../branding/brand-loader.js";
 import { EMAIL_OUTBOX_RECORDER } from "./email-outbox.token.js";
+import {
+  EMAIL_RECIPIENT_LOCALE,
+  type EmailRecipientLocaleResolver,
+} from "./email-recipient-locale.token.js";
 
 /**
  * EmailOutboxModule — wires the recorder, the worker, and the
@@ -70,6 +74,15 @@ class EmailServiceDriverAdapter implements EmailOutboxDriver {
     private readonly transactional: EmailDriver | null,
     private readonly renderer: EmailTemplateRenderer,
     private readonly defaultFrom: string,
+    /**
+     * Upstream candidate (email-outbox.module.ts — see
+     * `docs/upstream-drafts/README.md`, DEV-2923): the language a payload
+     * without an explicit `locale` is rendered in. This used to be a
+     * hardcoded `"en"`, which quietly disagreed with `EmailModule`'s default
+     * for every project whose base templates are not English — the row would
+     * come back out in the wrong language.
+     */
+    private readonly defaultLocale: string = "en",
   ) {}
 
   async dispatch(record: EmailOutboxRecord): Promise<EmailSendResult> {
@@ -111,7 +124,7 @@ class EmailServiceDriverAdapter implements EmailOutboxDriver {
       };
       return this.transactional.sendTemplate(baseMessage, opts.brevoTemplateId, vars);
     }
-    const locale = opts.locale ?? "en";
+    const locale = opts.locale ?? this.defaultLocale;
     const rendered = await this.renderer.render(opts.template, locale, vars);
     return this.primary.send({
       to: opts.to,
@@ -226,7 +239,7 @@ export class EmailOutboxWorkerLifecycle implements OnModuleInit, OnModuleDestroy
     },
     {
       provide: EMAIL_OUTBOX_DRIVER,
-      useFactory: (): EmailOutboxDriver => {
+      useFactory: (recipientLocale?: EmailRecipientLocaleResolver): EmailOutboxDriver => {
         const env = process.env as Record<string, string | undefined>;
         const features = loadFeatures(env);
         const selection = selectEmailDriver({
@@ -241,8 +254,15 @@ export class EmailOutboxWorkerLifecycle implements OnModuleInit, OnModuleDestroy
           : null;
         const brand = loadBrandSync();
         const defaultFrom = env.SMTP_FROM ?? brand.fromEmail;
-        return new EmailServiceDriverAdapter(primary, transactional, renderer, defaultFrom);
+        return new EmailServiceDriverAdapter(
+          primary,
+          transactional,
+          renderer,
+          defaultFrom,
+          recipientLocale?.defaultLocale ?? "en",
+        );
       },
+      inject: [{ token: EMAIL_RECIPIENT_LOCALE, optional: true }],
     },
     EmailOutboxRecorderProvider,
     // Alias the recorder under the dedicated injection token so

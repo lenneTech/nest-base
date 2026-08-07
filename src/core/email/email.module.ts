@@ -17,8 +17,15 @@ import {
   type EmailTemplateRenderer,
   EmailService,
 } from "./email.service.js";
-import { ReactEmailTemplateRenderer } from "./email-templates.react.js";
+import {
+  ReactEmailTemplateRenderer,
+  discoverReactEmailTemplates,
+} from "./email-templates.react.js";
 import { EMAIL_OUTBOX_RECORDER } from "./email-outbox.token.js";
+import {
+  EMAIL_RECIPIENT_LOCALE,
+  type EmailRecipientLocaleResolver,
+} from "./email-recipient-locale.token.js";
 
 /**
  * Logs the message to stdout instead of sending. Default driver when
@@ -91,6 +98,31 @@ export function selectEmailDriver(input: DriverSelectionInput): DriverSelection 
 }
 
 /**
+ * Upstream candidate (email.module.ts — see `docs/upstream-drafts/README.md`,
+ * DEV-2923): turn the templates found on disk into the per-template
+ * available-locale registry `EmailService` needs to walk `locale-fallback.ts`.
+ *
+ * A locale-suffixed file (`welcome.en.tsx`) contributes its suffix; the
+ * locale-less base file (`welcome.tsx`) contributes `defaultLocale`, because
+ * that is the language it is written in. Deriving beats a hand-maintained map:
+ * a new translation is available the moment the file exists, and a map that
+ * claims a locale no file provides would send the fallback chain down a dead
+ * branch.
+ */
+export function buildAvailableLocalesByTemplate(
+  templates: ReadonlyArray<{ name: string; locale: string | null }>,
+  defaultLocale: string,
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const template of templates) {
+    const locale = template.locale ?? defaultLocale;
+    const bucket = (out[template.name] ??= []);
+    if (!bucket.includes(locale)) bucket.push(locale);
+  }
+  return out;
+}
+
+/**
  * EmailModule — provides `EmailService` with the driver(s) selected by
  * `selectEmailDriver`.  Drivers are instantiated lazily inside
  * `useFactory` so env reads happen at provider init time, not module
@@ -106,7 +138,10 @@ export function selectEmailDriver(input: DriverSelectionInput): DriverSelection 
   providers: [
     {
       provide: EmailService,
-      useFactory: (outbox?: EmailOutboxEnqueuer): EmailService => {
+      useFactory: async (
+        outbox?: EmailOutboxEnqueuer,
+        recipientLocaleResolver?: EmailRecipientLocaleResolver,
+      ): Promise<EmailService> => {
         const env = process.env as Record<string, string | undefined>;
         const features = loadFeatures(env);
         const selection = selectEmailDriver({
@@ -123,11 +158,22 @@ export function selectEmailDriver(input: DriverSelectionInput): DriverSelection 
         // sending domains without committing brand.json; brand.fromEmail
         // is the project-wide opinion when env is unset.
         const brand = loadBrandSync();
+        // DEV-2923: the locale half of the email subsystem stayed inert
+        // because neither of these two was ever set — `locale-fallback.ts`
+        // only engages when BOTH a default locale and a per-template
+        // availability map are present.
+        const defaultLocale = recipientLocaleResolver?.defaultLocale ?? "en";
         const options: ConstructorParameters<typeof EmailService>[0] = {
           primary,
           renderer,
           defaultFrom: env.SMTP_FROM ?? brand.fromEmail,
+          defaultLocale,
+          availableLocalesByTemplate: buildAvailableLocalesByTemplate(
+            await discoverReactEmailTemplates(),
+            defaultLocale,
+          ),
         };
+        if (recipientLocaleResolver) options.recipientLocaleResolver = recipientLocaleResolver;
         if (selection.transactional) {
           options.transactional = createDriver(selection.transactional, env);
         }
@@ -137,9 +183,13 @@ export function selectEmailDriver(input: DriverSelectionInput): DriverSelection 
         if (outbox) options.outbox = outbox;
         return new EmailService(options);
       },
-      // Optional inject — EmailService still works in test setups
-      // that don't pull in the outbox module.
-      inject: [{ token: EMAIL_OUTBOX_RECORDER, optional: true }],
+      // Optional injects — EmailService still works in test setups that
+      // don't pull in the outbox module, and in projects that never
+      // register a recipient-locale resolver (single-language products).
+      inject: [
+        { token: EMAIL_OUTBOX_RECORDER, optional: true },
+        { token: EMAIL_RECIPIENT_LOCALE, optional: true },
+      ],
     },
   ],
   exports: [EmailService],

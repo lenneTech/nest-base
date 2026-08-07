@@ -1,3 +1,4 @@
+import type { EmailRecipientLocaleResolver } from "./email-recipient-locale.token.js";
 import { type BlocklistEntry, checkRecipientBlocklist } from "./recipient-blocklist.js";
 import type { RecipientRateLimiter } from "./recipient-rate-limiter.js";
 import { resolveLocaleFallbackChain } from "./locale-fallback.js";
@@ -119,6 +120,16 @@ export interface EmailServiceOptions {
    * `mode: "outbox"` throws `EmailOutboxNotConfiguredError`.
    */
   outbox?: EmailOutboxEnqueuer;
+  /**
+   * Upstream candidate (email.service.ts — see
+   * `docs/upstream-drafts/README.md`, DEV-2923): recipient → locale
+   * lookup. Without it `sendTemplate()` has no way of knowing what
+   * language the recipient reads, so every mail renders the project
+   * default and `locale-fallback.ts` never fires. Project-supplied
+   * because core has no opinion on where a user's language is stored;
+   * see `email-recipient-locale.token.ts`.
+   */
+  recipientLocaleResolver?: EmailRecipientLocaleResolver;
 }
 
 export interface SendOptions {
@@ -243,14 +254,40 @@ export class EmailService {
     return result;
   }
 
+  /**
+   * Upstream candidate (email.service.ts — DEV-2923): the recipient's
+   * preferred locale, or the project default when nothing is known about
+   * them. Public because callers that assemble their own payload (cron
+   * notifiers) want the locale on the record they persist, not implicitly
+   * later. A lookup failure may never cost a mail — errors degrade to the
+   * default.
+   */
+  async resolveRecipientLocale(recipient: string): Promise<string> {
+    const resolver = this.options.recipientLocaleResolver;
+    const fallback = this.options.defaultLocale ?? "en";
+    if (!resolver) return fallback;
+    try {
+      const resolved = (await resolver.resolve(recipient))?.trim();
+      return resolved ? resolved : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
   async sendTemplate(
-    opts: SendTemplateOptions,
+    input: SendTemplateOptions,
     dispatch?: SendDispatchOptions,
   ): Promise<EmailSendResult> {
-    this.assertNotBlocked(opts.to);
-    this.assertAllowed(opts.to);
-    this.assertWithinRateLimit(opts.to);
-    this.assertWithinRecipientRateLimit(opts.to);
+    this.assertNotBlocked(input.to);
+    this.assertAllowed(input.to);
+    this.assertWithinRateLimit(input.to);
+    this.assertWithinRecipientRateLimit(input.to);
+    // Resolution happens BEFORE the dispatch branch on purpose: the outbox
+    // worker re-renders from the PERSISTED payload with its own renderer and
+    // reads `payload.locale` only (email-outbox.module.ts). A locale resolved
+    // later would never reach it — and every Better-Auth hook mail, which is
+    // every mail the product sends, goes through outbox mode.
+    const opts = await this.pinRecipientLocale(input);
     if (dispatch?.mode === "outbox") {
       const result = await this.enqueueViaOutbox("sendTemplate", opts, dispatch.idempotencyKey);
       this.options.rateLimit?.record(opts.to);
@@ -283,6 +320,23 @@ export class EmailService {
     }
     this.options.rateLimit?.record(opts.to);
     return result;
+  }
+
+  /**
+   * Upstream candidate (email.service.ts — DEV-2923): pin the recipient's
+   * locale onto the send options.
+   *
+   * An explicit `userLocale` from the caller always wins — the resolver is
+   * the answer for the many call sites that have only an address (the
+   * Better-Auth hook runner, cron notifiers). Both `locale` and `userLocale`
+   * are written: the fallback chain reads `userLocale`, while the outbox
+   * worker and the legacy single-locale path read `locale`.
+   */
+  private async pinRecipientLocale(opts: SendTemplateOptions): Promise<SendTemplateOptions> {
+    if (opts.userLocale !== undefined) return opts;
+    if (!this.options.recipientLocaleResolver) return opts;
+    const locale = await this.resolveRecipientLocale(opts.to);
+    return { ...opts, locale, userLocale: locale };
   }
 
   /**
