@@ -65,18 +65,23 @@ export interface BuildTusFinishHookOptions {
  * (all optional — defaults below):
  *   - `filename`   → stored filename  (default: upload id)
  *   - `filetype`   → MIME type        (default: application/octet-stream)
- *   - `tenantId`   → tenant context   (required; empty string if absent)
- *   - `uploaderId` → uploader user id (required; empty string if absent)
+ *   - `tenantId`   → tenant context   (required; validated against the session)
  *   - `folderId`   → parent folder id (nullable; null when absent)
+ *
+ * `uploaderId` is NO LONGER read from the metadata. Attribution comes from
+ * the resolved session — the metadata is client-controlled, and a caller
+ * could otherwise file an upload under another user's name. Clients may keep
+ * sending the key; it is ignored.
  *
  * Signature matches `@tus/server` v2 `ServerOptions.onUploadFinish`:
  *   `(req, upload) => Promise<{ headers?, status_code?, body? }>`
  *
  * Security note: the TUS server is mounted outside the NestJS middleware
  * stack (via Express `app.use()`), so `BetterAuthSessionMiddleware` and
- * `TenantInterceptor` do NOT run for TUS requests. The tenant-validation
- * check in this hook is therefore the only server-side enforcement that
- * the metadata `tenantId` matches an authenticated session.
+ * `TenantInterceptor` do NOT run for TUS requests. The session resolved in
+ * this hook is therefore the only server-side source of truth for BOTH the
+ * tenant claim and the uploader — everything in `Upload-Metadata` is client
+ * input.
  */
 export function buildTusFinishHook(
   opts: BuildTusFinishHookOptions,
@@ -91,7 +96,12 @@ export function buildTusFinishHook(
     const filename = meta["filename"] ?? upload.id;
     const mimeType = meta["filetype"] ?? "application/octet-stream";
     const metaTenantId = meta["tenantId"] ?? "";
-    const uploaderId = meta["uploaderId"] ?? "";
+    // NOT read from `meta["uploaderId"]`. The metadata is client-controlled,
+    // which is exactly why the tenantId a few lines below is validated
+    // against the resolved session (CRIT-1 / CRIT-2). The uploader was left
+    // out of that reasoning: a caller with a valid session could file the
+    // upload under any other user's name. Filled from the session below.
+    let sessionUploaderId: string | undefined;
     // `null` string or absent → treat as root folder
     const rawFolderId = meta["folderId"];
     const folderId = rawFolderId === null || rawFolderId === undefined ? null : rawFolderId;
@@ -123,6 +133,14 @@ export function buildTusFinishHook(
           ...(tusErrorResponse(401, "tus-finish-hook: unauthenticated upload rejected") as object),
         };
       }
+      // Attribution: the uploader is whoever the session says it is.
+      sessionUploaderId = (session as { user?: { id?: string } }).user?.id;
+      if (!sessionUploaderId) {
+        return {
+          ...(tusErrorResponse(401, "tus-finish-hook: session carries no user id") as object),
+        };
+      }
+
       const sessionTenantId =
         (session as { session?: { activeOrganizationId?: string | null } }).session
           ?.activeOrganizationId ?? "";
@@ -142,6 +160,11 @@ export function buildTusFinishHook(
     }
 
     const tenantId = metaTenantId;
+    // With `auth` wired the uploader is always the session user. Without it
+    // (BetterAuth not configured — dev / unauthenticated setups, see above)
+    // there is no session to read, so the metadata value remains the only
+    // source; that path is already outside the security boundary.
+    const uploaderId = sessionUploaderId ?? meta["uploaderId"] ?? "";
 
     // Read the assembled bytes from the TUS staging area.
     const bytes = await dataStore.readBody(upload.id);
