@@ -23,6 +23,11 @@ import type {
  * revoke flow. Same pattern + `$executeRaw` choice as the
  * impersonation sink (avoids the Prisma model-delegate accessor
  * issue documented in iter-84).
+ *
+ * Upstream candidate (src/core/auth/session-revoke.audit-sink.ts:~42) —
+ * the INSERT omits `id` so the schema default `uuid_generate_v7()`
+ * applies. It used to pass `gen_random_uuid()`, seeding the audit table
+ * with random v4 ids that broke every id-keyed chronological read.
  */
 @Injectable()
 export class DefaultSessionRevokeAuditSink implements SessionRevokeAuditSink {
@@ -40,10 +45,9 @@ export class DefaultSessionRevokeAuditSink implements SessionRevokeAuditSink {
 
     await this.prisma.$executeRaw`
       INSERT INTO audit_log
-        (id, tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
+        (tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
       VALUES
-        (gen_random_uuid(),
-         ${event.tenantId}::uuid,
+        (${event.tenantId}::uuid,
          ${event.actorUserId}::uuid,
          ${event.resource},
          ${event.resourceId},

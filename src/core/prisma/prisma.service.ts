@@ -233,12 +233,18 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         // (`audit_log` table, snake_case columns via `@map`).
         const diffJson = JSON.stringify(row.diff ?? {});
         const metadataJson = row.metadata !== null ? JSON.stringify(row.metadata) : null;
+        // Upstream candidate (src/core/prisma/prisma.service.ts:~236) —
+        // the `id` column is deliberately OMITTED so the schema default
+        // `uuid_generate_v7()` applies. This used to pass an explicit
+        // `gen_random_uuid()`, which put RANDOM v4 ids in a table whose
+        // readers page on the id as a time key: the CMS Audit-Viewer
+        // rendered a shuffled list. Naming the default here instead of
+        // the function keeps the writer correct if the default changes.
         await bareSelf.$executeRaw`
           INSERT INTO audit_log
-            (id, tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
+            (tenant_id, actor_user_id, target_model, target_id, action, diff, metadata, created_at)
           VALUES
-            (gen_random_uuid(),
-             ${row.tenantId}::uuid,
+            (${row.tenantId}::uuid,
              ${row.actorUserId}::uuid,
              ${row.targetModel},
              ${row.targetId},
