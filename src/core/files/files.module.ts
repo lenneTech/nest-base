@@ -80,7 +80,7 @@ import {
   type StorageDriver,
   type StorageFactoryEnv,
 } from "./storage-factory.js";
-import type { StorageAdapter } from "./storage-adapter.js";
+import { resolveStorageDriverName, type StorageAdapter } from "./storage-adapter.js";
 import { tusUploadConfigDefaults } from "./tus-upload-config.js";
 import type { TusServerLike } from "./tus.module.js";
 import { buildTusFinishHook } from "./tus-finish-hook.js";
@@ -898,10 +898,16 @@ function bridgePrismaDelegate<T>(value: unknown): T {
   return value as T;
 }
 
+/**
+ * Upstream candidate (src/core/files/files.module.ts:detectDriver) — see
+ * docs/upstream-drafts/README.md.
+ *
+ * Was a private constructor-name matcher that recorded `"memory"` for
+ * every adapter it did not name explicitly — including
+ * `RustFsStorageAdapter`, which extends `S3StorageAdapter` and so
+ * matched no exact name. Delegates to the shared resolver now, so this
+ * path and the TUS finish hook cannot drift apart again.
+ */
 function detectDriver(adapter: StorageAdapter): string {
-  const name = adapter.constructor.name;
-  if (name === "S3StorageAdapter") return "s3";
-  if (name === "LocalStorageAdapter") return "local";
-  if (name === "PostgresStorageAdapter") return "postgres";
-  return "memory";
+  return resolveStorageDriverName(adapter);
 }

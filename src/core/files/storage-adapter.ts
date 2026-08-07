@@ -35,6 +35,39 @@ export interface StorageAdapter {
   list(prefix: string): Promise<string[]>;
 }
 
+/**
+ * Resolve the persisted `File.storageDriver` label for an adapter.
+ *
+ * Upstream candidate (src/core/files/storage-adapter.ts:resolveStorageDriverName)
+ * — see docs/upstream-drafts/README.md.
+ *
+ * THE single resolver for both metadata write paths (`FileService.upload`
+ * and the TUS finish hook). They used to carry private copies that had
+ * drifted: the upload path matched `adapter.constructor.name` against
+ * exact class names and fell through to `"memory"` for anything else,
+ * which mislabelled every `RustFsStorageAdapter` upload — that class
+ * EXTENDS `S3StorageAdapter`, so it matches no exact name. The bytes
+ * still went to RustFS; only the recorded label lied, claiming volatile
+ * in-memory storage for durable objects.
+ *
+ * Reads the declared `driverName` instead of `constructor.name`, which a
+ * production minifier mangles. Adapters that predate `driverName` fall
+ * back to `"memory"` — deliberately a non-vocabulary value, so a missing
+ * declaration shows up in a dump rather than silently masquerading as a
+ * real backend.
+ *
+ * The label names the BACKEND PROTOCOL, not the vendor: RustFS resolves
+ * to `s3` because it speaks the S3 wire protocol and the adapter only
+ * tunes defaults. Which S3-speaking server answers is deployment config
+ * (`S3_ENDPOINT`), not a per-file fact. Adapter SELECTION keeps its own
+ * finer-grained vocabulary in `features.files.storageDefault`, where
+ * `rustfs` remains a valid value.
+ */
+export function resolveStorageDriverName(adapter: { driverName?: unknown }): string {
+  const declared = adapter.driverName;
+  return typeof declared === "string" && declared.length > 0 ? declared : "memory";
+}
+
 export class StorageObjectNotFoundError extends Error {
   constructor(public readonly key: string) {
     super(`storage: object not found at key "${key}"`);

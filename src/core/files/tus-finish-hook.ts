@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { checkSniffedMimeMatchesClaim } from "./magic-byte-sniffer.js";
+import { resolveStorageDriverName } from "./storage-adapter.js";
 import { resolveStoragePath } from "./storage-path.js";
 import type { StorageAdapterDataStore } from "./storage-adapter-data-store.js";
 import type { FileService } from "./file.service.js";
@@ -233,14 +234,9 @@ function tusErrorResponse(
 }
 
 function detectDriverName(adapter: object): string {
-  // Prefer the stable `driverName` property over `constructor.name`
-  // (H3/L2 fix): constructor.name is mangled by minifiers in production
-  // builds, and was also missing "rustfs" as a distinct case. Each
-  // StorageAdapter implementation now declares `readonly driverName`.
-  const named = adapter as { driverName?: unknown };
-  if (typeof named.driverName === "string" && named.driverName.length > 0) {
-    return named.driverName;
-  }
-  // Fallback for adapters that haven't yet added driverName.
-  return "memory";
+  // The `driverName`-over-`constructor.name` rule (H3/L2 fix) now lives
+  // in the shared resolver, so this path and `FileService.upload` cannot
+  // drift apart again — they had, and the upload path was recording
+  // `memory` for durable RustFS objects.
+  return resolveStorageDriverName(adapter);
 }
