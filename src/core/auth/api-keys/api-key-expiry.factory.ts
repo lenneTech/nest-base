@@ -123,10 +123,20 @@ async function sendExpiryEmail(
     .slice(0, 10);
   const idempotencyKey = `api-key-expiring:${notification.keyId}:${dayBucket}`;
 
+  // Upstream candidate (api-key-expiry.factory.ts — see
+  // `docs/upstream-drafts/README.md`, DEV-2923): resolve the recipient's real
+  // language instead of letting the send fall through to the project default.
+  // The cron is one of the few notifiers that assembles its own payload, and
+  // in outbox mode that payload is what the worker re-renders from — so the
+  // locale has to be on the record, not inferred at dispatch time.
+  const userLocale = await deps.email.resolveRecipientLocale(row.email);
+
   await deps.email.sendTemplate(
     {
       to: row.email,
       template: "api-key-expiring",
+      locale: userLocale,
+      userLocale,
       vars: {
         recipientName: row.recipient_name ?? row.email.split("@")[0] ?? "there",
         appName,

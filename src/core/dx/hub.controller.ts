@@ -55,6 +55,10 @@ import { serverConfigFromEnv } from "../server/server-config.js";
 import { APP_NAME, APP_VERSION } from "../app/app.metadata.js";
 import { buildCoverageReport, type RawCoverageSummary } from "./coverage-report.js";
 import { buildDevPortalShellInput, renderDevPortalShell } from "./dev-portal-shell.js";
+import {
+  EMAIL_RECIPIENT_LOCALE,
+  type EmailRecipientLocaleResolver,
+} from "../email/email-recipient-locale.token.js";
 import { resolveEffectiveBaseUrl } from "./effective-base-url.js";
 import { planEnvFileUpdate } from "./env-file-update.js";
 import { FEATURE_CATALOG } from "./feature-catalog.js";
@@ -156,7 +160,23 @@ export class HubController {
     private readonly prisma: PrismaService,
     @Inject(SCHEDULED_JOB_REGISTRY) private readonly scheduledJobs: ScheduledJobRegistry,
     @Optional() @Inject(EMAIL_OUTBOX_STORAGE) private readonly emailOutbox?: EmailOutboxStorage,
+    /**
+     * Optional recipient-locale seam. The email gallery used to preview a
+     * hardcoded `locale: "en"`, which was only ever right by accident:
+     * before locale-suffixed templates existed, "en" fell through to the
+     * locale-less base file. The moment a project ships a `<name>.en.tsx`,
+     * the gallery starts previewing a language the default recipient never
+     * receives. Preview what actually ships — the project's default locale.
+     */
+    @Optional()
+    @Inject(EMAIL_RECIPIENT_LOCALE)
+    private readonly recipientLocale?: EmailRecipientLocaleResolver,
   ) {}
+
+  /** Language the email gallery previews in — see the constructor note. */
+  private get previewLocale(): string {
+    return this.recipientLocale?.defaultLocale ?? "en";
+  }
 
   @Get()
   @Header("content-type", "text/html; charset=utf-8")
@@ -837,7 +857,7 @@ export class HubController {
       rendered[entry.template] = await renderEmailPreview({
         renderer,
         template: entry.template,
-        locale: "en",
+        locale: this.previewLocale,
         payload: resolved.payload,
       });
     }
@@ -882,7 +902,7 @@ export class HubController {
     const rendered = await renderEmailPreview({
       renderer,
       template: name,
-      locale: "en",
+      locale: this.previewLocale,
       payload: resolved.payload,
     });
     if (rendered.error) {
