@@ -31,6 +31,28 @@ import { CORE_ERROR_CODES, type ProblemDetails, problemDetails } from "./error-c
  * Trace correlation (`traceId`, `requestId`) is pulled from the
  * `RequestContext` AsyncLocalStorage when present.
  */
+/** Max field paths per log line — the remainder is counted, not listed. */
+const MAX_LOGGED_FIELD_ISSUES = 5;
+
+/**
+ * Render a validation response's `errors` extension as the compact
+ * suffix `" — parkId: …; priority: …"`. Empty when no field issues are
+ * attached, i.e. for every other 4xx cause.
+ */
+function formatFieldIssues(detail: Record<string, unknown>): string {
+  const errors = detail.errors;
+  if (!Array.isArray(errors) || errors.length === 0) {
+    return "";
+  }
+  const shown = errors.slice(0, MAX_LOGGED_FIELD_ISSUES).map((entry) => {
+    const issue = entry as { path?: unknown; message?: unknown };
+    const path = Array.isArray(issue.path) ? issue.path.join(".") : String(issue.path ?? "?");
+    return `${path || "(root)"}: ${String(issue.message ?? "")}`;
+  });
+  const rest = errors.length - shown.length;
+  return ` — ${shown.join("; ")}${rest > 0 ? ` (+${rest} more)` : ""}`;
+}
+
 @Catch()
 export class ProblemDetailsExceptionFilter implements ExceptionFilter {
   // Class-field Logger so the filter can be used with new ProblemDetailsExceptionFilter()
@@ -43,8 +65,42 @@ export class ProblemDetailsExceptionFilter implements ExceptionFilter {
     const res = http.getResponse<Response>();
 
     const detail = this.toProblem(exception, req);
+    this.logClientError(exception, req, detail);
     res.setHeader("content-type", "application/problem+json");
     res.status(detail.status).json(detail);
+  }
+
+  /**
+   * Log one line per rejected request.
+   *
+   * Before this, a 4xx left NO server-side trace at all: only 5xx and
+   * `TenantIsolationError` were logged. For a 400 the status code lived
+   * in the reverse-proxy log and WHICH rule rejected the payload was not
+   * reconstructible server-side — an operator facing "the editor says it
+   * doesn't work" had to derive the cause from the source.
+   *
+   * Deliberately `warn` and single-line: 4xx is normal traffic, not an
+   * incident. The Zod issues' field paths carry the diagnostic value, so
+   * they are appended — capped, so a bulk payload cannot flood the log.
+   * Request VALUES are never logged, only paths and the constraint
+   * message.
+   */
+  private logClientError(
+    exception: unknown,
+    req: Request,
+    detail: ProblemDetails & Record<string, unknown>,
+  ): void {
+    // 5xx already carries an error log from `toProblem`.
+    if (detail.status < 400 || detail.status >= 500) {
+      return;
+    }
+    // TenantIsolationError already logs above, with more context.
+    if (exception instanceof TenantIsolationError) {
+      return;
+    }
+
+    const route = `${req.method} ${req.originalUrl ?? req.url}`;
+    this.logger.warn(`${route} → ${detail.status} ${detail.code}${formatFieldIssues(detail)}`);
   }
 
   private toProblem(exception: unknown, req: Request): ProblemDetails & Record<string, unknown> {
