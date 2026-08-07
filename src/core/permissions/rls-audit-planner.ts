@@ -35,6 +35,46 @@
  *     `@@map("…")` override).
  */
 
+/**
+ * Every directory that can hold migrations, in scan order.
+ *
+ * Upstream candidate (src/core/permissions/rls-audit-planner.ts:~40) —
+ * ledger: docs/upstream-drafts/README.md, "check:rls übersieht
+ * Feature-Migrationen".
+ *
+ * The audit compares the MERGED schema (which `prepare:schema` builds
+ * from `schema.prisma` + every enabled `prisma/features/<f>/*.prisma`)
+ * against the migrations on disk. Reading only `prisma/migrations/`
+ * therefore audits feature-gated models against a migration set that
+ * cannot possibly contain their RLS statements — the audit reports them
+ * as uncovered even though `prisma/features/<f>/migrations/` holds the
+ * `ENABLE ROW LEVEL SECURITY` right there.
+ *
+ * Concretely: with the geo feature enabled, `Address` and `Geofence`
+ * were reported as missing RLS while
+ * `prisma/features/geo/migrations/20260506200000_addresses_geofences_rls/`
+ * existed. A false RED — and a gate people learn to ignore is worse
+ * than no gate.
+ *
+ * Pure so the scan set is testable without touching the filesystem.
+ */
+export function planMigrationDirs(input: {
+  /** Absolute path of the `prisma/` directory. */
+  prismaDir: string;
+  /** Feature directory names found under `prisma/features/`. */
+  featureNames: readonly string[];
+  /** Path join, injected so the planner stays platform-agnostic and pure. */
+  join?: (...parts: string[]) => string;
+}): string[] {
+  const join = input.join ?? ((...parts: string[]) => parts.join("/"));
+  return [
+    join(input.prismaDir, "migrations"),
+    ...[...input.featureNames]
+      .sort()
+      .map((feature) => join(input.prismaDir, "features", feature, "migrations")),
+  ];
+}
+
 export interface RlsAuditPlannerInput {
   /** Full text of the Prisma schema (or merged feature schema). */
   schemaSource: string;

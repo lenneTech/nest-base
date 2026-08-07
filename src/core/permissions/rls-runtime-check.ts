@@ -17,8 +17,11 @@
 import { Client } from "pg";
 
 import {
+  type RlsPolicyFinding,
   type RlsRuntimeFinding,
   type RlsRuntimeModel,
+  auditRlsPolicyCoverage,
+  type RlsConnectionRole,
   auditRlsRuntime,
 } from "./rls-runtime-planner.js";
 
@@ -72,6 +75,50 @@ export async function checkRlsAtRuntime(
   });
 }
 
+/**
+ * Query `pg_class.relrowsecurity` + the `pg_policies` count for every
+ * regular table in the schema and feed it into the policy-coverage
+ * planner.
+ *
+ * Deliberately independent of the model list: the failure mode this
+ * catches (RLS on, zero policies = deny-all) lives on tables that have
+ * no `tenantId` and therefore never appear in `tenantScopedModels`.
+ * Scanning the whole schema is the point, not an optimisation choice.
+ *
+ * Upstream candidate (src/core/permissions/rls-runtime-check.ts:87) —
+ * ledger: docs/upstream-drafts/README.md, "RLS policy-coverage audit".
+ */
+export async function checkRlsPolicyCoverage(options: {
+  client: PgQueryClient;
+  schema?: string;
+}): Promise<RlsPolicyFinding[]> {
+  const schema = options.schema ?? "public";
+  const result = await options.client.query<{
+    relname: string;
+    relrowsecurity: boolean;
+    policy_count: string;
+  }>(
+    `SELECT c.relname,
+            c.relrowsecurity,
+            (SELECT count(*) FROM pg_policies p
+              WHERE p.schemaname = $1 AND p.tablename = c.relname) AS policy_count
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind = 'r'
+        AND n.nspname = $1
+      ORDER BY c.relname`,
+    [schema],
+  );
+  return auditRlsPolicyCoverage(
+    result.rows.map((row) => ({
+      table: row.relname,
+      rlsEnabled: row.relrowsecurity === true,
+      // `count(*)` comes back as a string over the wire (pg bigint).
+      policyCount: Number(row.policy_count),
+    })),
+  );
+}
+
 export interface ConnectAndCheckOptions {
   tenantScopedModels: ReadonlyArray<RlsRuntimeModel>;
   /** Postgres connection string (typically `process.env.DATABASE_URL`). */
@@ -96,6 +143,72 @@ export async function connectAndCheckRlsAtRuntime(
       client,
       schema: options.schema,
     });
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * Connect-and-run wrapper for the policy-coverage audit.
+ *
+ * Kept separate from `connectAndCheckRlsAtRuntime` rather than folded
+ * into it: that function's array return type is asserted directly by
+ * `tests/check-rls-runtime.e2e-spec.ts`, and widening it to an object
+ * would churn a passing test for no gain. A second short-lived
+ * connection during a CI gate costs nothing.
+ */
+export async function connectAndCheckRlsPolicyCoverage(options: {
+  databaseUrl: string;
+  schema?: string;
+}): Promise<RlsPolicyFinding[]> {
+  const client = new Client({ connectionString: options.databaseUrl });
+  await client.connect();
+  try {
+    return await checkRlsPolicyCoverage({ client, schema: options.schema });
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * Read the connecting role's RLS-relevant capabilities plus the number
+ * of FORCE-RLS tables, so the gate can state whether the policies it
+ * just verified actually apply to this connection.
+ *
+ * Thin runner — the judgement lives in `describeRlsEnforcement`.
+ */
+export async function connectAndDescribeRlsEnforcement(options: {
+  databaseUrl: string;
+  schema?: string;
+}): Promise<RlsConnectionRole> {
+  const client = new Client({ connectionString: options.databaseUrl });
+  await client.connect();
+  try {
+    const role = await client.query<{
+      name: string;
+      is_superuser: boolean;
+      bypasses_rls: boolean;
+    }>(
+      `SELECT rolname AS name, rolsuper AS is_superuser, rolbypassrls AS bypasses_rls
+         FROM pg_roles
+        WHERE rolname = current_user`,
+    );
+    const forced = await client.query<{ count: string }>(
+      `SELECT count(*)::text AS count
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'r'
+          AND n.nspname = $1
+          AND c.relforcerowsecurity`,
+      [options.schema ?? "public"],
+    );
+    const row = role.rows[0];
+    return {
+      name: row?.name ?? "unknown",
+      isSuperuser: row?.is_superuser ?? false,
+      bypassesRls: row?.bypasses_rls ?? false,
+      forcedTables: Number(forced.rows[0]?.count ?? "0"),
+    };
   } finally {
     await client.end();
   }

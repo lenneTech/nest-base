@@ -5,8 +5,12 @@ import { Client } from "pg";
 import { listTenantScopedModels } from "../src/core/permissions/rls-audit-planner.js";
 import {
   checkRlsAtRuntime,
+  checkRlsPolicyCoverage,
   connectAndCheckRlsAtRuntime,
+  connectAndCheckRlsPolicyCoverage,
+  connectAndDescribeRlsEnforcement,
 } from "../src/core/permissions/rls-runtime-check.js";
+import { describeRlsEnforcement } from "../src/core/permissions/rls-runtime-planner.js";
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -114,5 +118,79 @@ describe("E2E · check:rls runtime — live pg_class.relrowsecurity verification
     } finally {
       await client.query("ALTER TABLE examples ENABLE ROW LEVEL SECURITY");
     }
+  });
+
+  /**
+   * The I/O half of the policy-coverage audit — the inverse question the
+   * model-driven check above cannot ask.
+   *
+   * `checkRlsAtRuntime` starts from the tenant-scoped model list, so a table
+   * with RLS on and NO `tenantId` never enters its input. That is exactly the
+   * shape `users` had: RLS enabled by the init migration, no policy, no tenant
+   * column — deny-all for every non-bypassing role, and completely silent
+   * while the app connects as a superuser.
+   *
+   * The pure planner is covered by
+   * `tests/stories/rls-policy-coverage-planner.story.test.ts`; these two pin
+   * the pg_class ⋈ pg_policies query and the connect-and-close wrapper.
+   */
+  it("reports clean when every RLS-enabled table has at least one policy", async () => {
+    const findings = await checkRlsPolicyCoverage({ client });
+    expect(findings).toEqual([]);
+  });
+
+  it("flags a table left with RLS enabled and no policy", async () => {
+    // Drop the policy but LEAVE RLS on — the exact state `users` was in.
+    await client.query("DROP POLICY IF EXISTS tenant_isolation_examples ON examples");
+    try {
+      const findings = await checkRlsPolicyCoverage({ client });
+      const example = findings.find((f) => f.table === "examples");
+      expect(example, JSON.stringify(findings)).toBeDefined();
+      expect(example?.reason).toBe("rls-without-policy");
+    } finally {
+      await client.query(
+        `CREATE POLICY tenant_isolation_examples ON examples
+           USING ((tenant_id)::text = current_setting('app.tenant_id', true))
+           WITH CHECK ((tenant_id)::text = current_setting('app.tenant_id', true))`,
+      );
+    }
+  });
+
+  it("connectAndCheckRlsPolicyCoverage opens its own pg.Client and agrees", async () => {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL required for the check:rls runtime e2e");
+    const findings = await connectAndCheckRlsPolicyCoverage({ databaseUrl: url });
+    expect(findings).toEqual([]);
+  });
+
+  describe("enforcement probe", () => {
+    it("reads the connecting role's RLS capabilities from a live Postgres", async () => {
+      // The SQL behind this (pg_roles + relforcerowsecurity) only ever
+      // runs in the gate, so it is exercised here rather than shipped
+      // unverified.
+      const url = process.env.DATABASE_URL;
+      if (!url) throw new Error("DATABASE_URL required");
+      const role = await connectAndDescribeRlsEnforcement({ databaseUrl: url });
+
+      expect(typeof role.name).toBe("string");
+      expect(role.name.length).toBeGreaterThan(0);
+      expect(typeof role.isSuperuser).toBe("boolean");
+      expect(typeof role.bypassesRls).toBe("boolean");
+      expect(Number.isInteger(role.forcedTables)).toBe(true);
+      expect(role.forcedTables).toBeGreaterThanOrEqual(0);
+    });
+
+    it("reports enforcement as INACTIVE for the testcontainer's superuser", async () => {
+      // The testcontainer connects as the bootstrap superuser, which is
+      // exactly the situation the verdict exists to make visible: RLS is
+      // enabled on ~50 tables and constrains nothing.
+      const url = process.env.DATABASE_URL;
+      if (!url) throw new Error("DATABASE_URL required");
+      const role = await connectAndDescribeRlsEnforcement({ databaseUrl: url });
+      const verdict = describeRlsEnforcement(role);
+
+      expect(verdict.effective).toBe(false);
+      expect(verdict.summary).toMatch(/SUPERUSER|BYPASSRLS|FORCE ROW LEVEL SECURITY/);
+    });
   });
 });

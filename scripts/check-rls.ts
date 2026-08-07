@@ -53,17 +53,27 @@ loadEnv({ override: true });
  *   - 2 — runner failure (missing schema / migrations dir / read err).
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 
 import {
   type RlsAuditFinding,
   auditRlsCoverage,
   listTenantScopedModels,
+  planMigrationDirs,
 } from "../src/core/permissions/rls-audit-planner.js";
 import {
-  type RlsRuntimeFinding,
   connectAndCheckRlsAtRuntime,
+  connectAndCheckRlsPolicyCoverage,
+  connectAndDescribeRlsEnforcement,
 } from "../src/core/permissions/rls-runtime-check.js";
+// Both finding types are declared by the planner; the check module only
+// consumes them, so import them from their point of declaration.
+import {
+  describeRlsEnforcement,
+  type RlsConnectionRole,
+  type RlsPolicyFinding,
+  type RlsRuntimeFinding,
+} from "../src/core/permissions/rls-runtime-planner.js";
 
 const ROOT = process.cwd();
 const PRISMA_DIR = resolve(ROOT, "prisma");
@@ -94,13 +104,29 @@ const schemaSource = existsSync(GENERATED_SCHEMA_PATH)
   ? readFileSync(GENERATED_SCHEMA_PATH, "utf8")
   : readFileSync(SCHEMA_PATH, "utf8");
 
+// The schema above is the MERGED one, so the migration set has to be
+// merged too — `prisma/migrations/` PLUS every enabled feature's
+// `prisma/features/<f>/migrations/`. Reading only the base directory
+// audits feature-gated models against migrations that cannot contain
+// their RLS statements (see `planMigrationDirs`).
+const FEATURES_DIR = resolve(PRISMA_DIR, "features");
+const featureNames = existsSync(FEATURES_DIR)
+  ? readdirSync(FEATURES_DIR).filter((entry) => statSync(resolve(FEATURES_DIR, entry)).isDirectory())
+  : [];
+
 const migrations: { name: string; sql: string }[] = [];
-for (const entry of readdirSync(MIGRATIONS_DIR)) {
-  const dir = resolve(MIGRATIONS_DIR, entry);
-  if (!statSync(dir).isDirectory()) continue;
-  const sqlPath = resolve(dir, "migration.sql");
-  if (!existsSync(sqlPath)) continue;
-  migrations.push({ name: entry, sql: readFileSync(sqlPath, "utf8") });
+for (const migrationsDir of planMigrationDirs({ prismaDir: PRISMA_DIR, featureNames, join: resolve })) {
+  if (!existsSync(migrationsDir)) continue;
+  for (const entry of readdirSync(migrationsDir)) {
+    const dir = resolve(migrationsDir, entry);
+    if (!statSync(dir).isDirectory()) continue;
+    const sqlPath = resolve(dir, "migration.sql");
+    if (!existsSync(sqlPath)) continue;
+    // Name-prefix the feature so a duplicate timestamp across trees stays
+    // distinguishable in the report.
+    const label = migrationsDir === MIGRATIONS_DIR ? entry : `${relative(PRISMA_DIR, dir)}`;
+    migrations.push({ name: label, sql: readFileSync(sqlPath, "utf8") });
+  }
 }
 
 // ─── Static scan (always) ───────────────────────────────────────────
@@ -112,6 +138,8 @@ const databaseUrl = process.env.DATABASE_URL;
 const runtimeRequested = FORCE_RUNTIME || databaseUrl !== undefined;
 
 let runtimeFindings: RlsRuntimeFinding[] = [];
+let policyFindings: RlsPolicyFinding[] = [];
+let enforcement: RlsConnectionRole | null = null;
 let runtimeSkipped = false;
 let runtimeSkipReason = "";
 
@@ -127,6 +155,11 @@ if (runtimeRequested) {
       tenantScopedModels: tenantScoped,
       databaseUrl,
     });
+    // Inverse audit — catches the failure mode the model-driven scan
+    // above structurally cannot see (RLS on, zero policies = deny-all,
+    // on a table without a `tenantId`).
+    policyFindings = await connectAndCheckRlsPolicyCoverage({ databaseUrl });
+    enforcement = await connectAndDescribeRlsEnforcement({ databaseUrl });
   } catch (err) {
     fail(
       `runtime check failed to connect or query: ${err instanceof Error ? err.message : String(err)}`,
@@ -170,6 +203,15 @@ if (runtimeSkipped) {
   console.log(
     `[check:rls] runtime: clean (${tenantScoped.length} tenant-scoped table(s) verified against pg_class.relrowsecurity)`,
   );
+  // "clean" above means the SCHEMA carries RLS — not that any policy
+  // constrains this connection. Say which one it is, so nobody reads a
+  // green gate as proof of enforcement.
+  if (enforcement) {
+    const verdict = describeRlsEnforcement(enforcement);
+    console.log(
+      `[check:rls] enforcement: ${verdict.effective ? "ACTIVE" : "INACTIVE"} — ${verdict.summary}`,
+    );
+  }
 } else {
   exitCode = 1;
   console.error(
@@ -185,6 +227,33 @@ if (runtimeSkipped) {
         `  - Table missing at runtime: ${f.model} (table: ${f.table}) — no row in pg_class for this table in the public schema`,
       );
     }
+  }
+}
+
+if (!runtimeSkipped) {
+  if (policyFindings.length === 0) {
+    console.log("[check:rls] policies: clean (no table has RLS enabled without a policy)");
+  } else {
+    exitCode = 1;
+    console.error(
+      `[check:rls] policies: ${policyFindings.length} table(s) have RLS ENABLED but NO policy — that is deny-all:`,
+    );
+    for (const f of policyFindings) {
+      console.error(
+        `  - ${f.table}: relrowsecurity is true, pg_policies is empty — every non-bypassing role sees zero rows`,
+      );
+    }
+    console.error("");
+    console.error(
+      "  Either drop the flag (`ALTER TABLE <t> DISABLE ROW LEVEL SECURITY;`) when the table is not",
+    );
+    console.error(
+      "  tenant-scoped, or ship the missing CREATE POLICY. Do NOT leave it: the condition is masked",
+    );
+    console.error(
+      "  while the app connects as a superuser/owner and turns into an outage the moment that role",
+    );
+    console.error("  is hardened.");
   }
 }
 
