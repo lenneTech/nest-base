@@ -98,7 +98,13 @@ describe("H3/L2 · storage adapters expose driverName; detectDriverName uses it"
     expect(adapter.driverName).toBe("s3");
   });
 
-  it("RustFsStorageAdapter.driverName === 'rustfs' (not 's3')", async () => {
+  // Reversed 2026-08-05: this used to pin `"rustfs" (not "s3")`. The
+  // persisted label names the backend PROTOCOL, and RustFS speaks S3 —
+  // `rustfs` was never a member of the persisted vocabulary in
+  // `file-metadata.ts`, so the two halves of core contradicted each
+  // other. Adapter SELECTION keeps `rustfs`; see
+  // tests/stories/storage-driver-label.story.test.ts.
+  it("RustFsStorageAdapter.driverName === 's3' (it speaks the S3 protocol)", async () => {
     const { RustFsStorageAdapter } = await import("../../src/core/files/rustfs-storage-adapter.js");
     const ops = {
       putObject: vi.fn(),
@@ -109,7 +115,7 @@ describe("H3/L2 · storage adapters expose driverName; detectDriverName uses it"
       presignGet: vi.fn(),
     };
     const adapter = new RustFsStorageAdapter(ops);
-    expect(adapter.driverName).toBe("rustfs");
+    expect(adapter.driverName).toBe("s3");
   });
 
   it("PostgresStorageAdapter.driverName === 'postgres'", async () => {
@@ -142,7 +148,7 @@ describe("H3/L2 · storage adapters expose driverName; detectDriverName uses it"
     const adapter = new RustFsStorageAdapter(ops);
     // Even if we pretend the constructor name is mangled, driverName
     // is still correct because it's a literal on the instance.
-    expect(adapter.driverName).toBe("rustfs");
+    expect(adapter.driverName).toBe("s3");
     expect(adapter.driverName).not.toBe(adapter.constructor.name.toLowerCase());
   });
 });

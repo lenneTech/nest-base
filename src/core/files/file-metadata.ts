@@ -8,7 +8,18 @@ import { z } from "zod";
  * trimmed to what the template needs.
  */
 
-const STORAGE_DRIVERS = ["s3", "local", "postgres"] as const;
+/**
+ * The persisted `File.storageDriver` vocabulary — backend PROTOCOLS, not
+ * vendors. RustFS is recorded as `s3` (it speaks the S3 wire protocol);
+ * which S3-compatible server answers is deployment config, not a
+ * per-file fact. Not to be confused with `features.files.storageDefault`,
+ * the ADAPTER SELECTION vocabulary, which additionally carries `rustfs`
+ * to pick that adapter's tuned defaults.
+ *
+ * Exported so `resolveStorageDriverName()` can be pinned against it —
+ * `memory` is a test double and deliberately absent here.
+ */
+export const STORAGE_DRIVERS = ["s3", "local", "postgres"] as const;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export const FileMetadataSchema = z.object({
