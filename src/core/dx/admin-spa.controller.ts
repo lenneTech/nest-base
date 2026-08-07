@@ -6,6 +6,7 @@ import {
   Get,
   Header,
   HttpCode,
+  Inject,
   NotFoundException,
   Optional,
   Param,
@@ -183,8 +184,10 @@ export class AdminSpaController {
     // search is off, SearchModule isn't loaded and DI hands us
     // `undefined`; the search/* endpoints fall back to an empty
     // result set so the SPA renders the "no results" empty state.
-    @Optional() private readonly searchService: SearchService | undefined,
-    @Optional() private readonly permissionService: PermissionService | undefined,
+    @Optional() @Inject(SearchService) private readonly searchService: SearchService | undefined,
+    @Optional()
+    @Inject(PermissionService)
+    private readonly permissionService: PermissionService | undefined,
   ) {}
 
   // ── Permission Tester ────────────────────────────────────────────

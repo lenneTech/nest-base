@@ -84,7 +84,9 @@ export class OutboxWorkerLifecycle implements OnModuleInit, OnModuleDestroy {
     // Optional so that when no DATABASE_URL is set, NestJS does not fail
     // to resolve PrismaOutboxStorage (it is still registered but the DB
     // connection is absent — the null guard below makes the calls safe).
-    @Optional() private readonly prismaStorage: PrismaOutboxStorage | null,
+    @Optional()
+    @Inject(PrismaOutboxStorage)
+    private readonly prismaStorage: PrismaOutboxStorage | null,
   ) {
     this.worker = new OutboxWorker(storage, dispatchers, { batchSize: 50 });
   }
